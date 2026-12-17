@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en-IN">
-<head>
+<head><script src="./_runtime/open-from-disk.js" data-key="59dd1f57-a6b1-4d38-848a-e4b13e489f3f"></script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Krishna Classical Homoeopathy Clinic | Dr. Vivek & Dr. Swati Mali | Pune & Gadhinglaj</title>
@@ -665,6 +665,8 @@ a { color: var(--rust); text-decoration: none; }
     </div>
     <div><label style="display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px;">Preferred Date (optional)</label><input type="date" class="input-kch" name="fi-text-preferredDate" /></div>
     <div><label style="display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px;">Message *</label><textarea class="input-kch" name="fi-text-message" rows="4" placeholder="Briefly describe your health concern" required="required"></textarea></div>
+    <div aria-hidden="true" style="position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden;"><label>Leave this field empty<input type="text" name="_gotcha" tabindex="-1" autocomplete="off" /></label></div>
+    <div id="kch-turnstile" style="display: flex; justify-content: center; min-height: 65px;"></div>
     <button id="kch-appointment-submit" type="submit" class="kch-btn kch-btn-primary" style="justify-content: center; width: 100%;">Send Appointment Request</button>
     <p id="kch-appointment-status" style="font-size: 13px; color: var(--gray); text-align: center; margin: 0;">We'll call you back to confirm. For urgent queries, call or WhatsApp us directly.</p>
   </form>
@@ -985,25 +987,87 @@ class Component extends DCLogic {
     if (!form) return;
     const status = document.getElementById('kch-appointment-status');
     const submitBtn = document.getElementById('kch-appointment-submit');
+    const box = document.getElementById('kch-turnstile');
+    const BTN_LABEL = 'Send Appointment Request';
+    // Cloudflare Turnstile site key (public). Create it at Cloudflare → Turnstile → Add widget,
+    // and paste the matching Secret Key into Forminit → Form Settings → CAPTCHA → Cloudflare Turnstile.
+    const TURNSTILE_SITE_KEY = '0x4AAAAAAG0q-UdlYDJsbe7b';
+    const captchaOn = /^0x[\w-]+$/.test(TURNSTILE_SITE_KEY);
+    let token = '';
+    let widgetId = null;
+
+    const setReady = (ready) => {
+      submitBtn.disabled = !ready;
+      submitBtn.style.opacity = ready ? '' : '0.6';
+      submitBtn.style.cursor = ready ? '' : 'not-allowed';
+    };
+    const showStatus = (text, color) => { status.textContent = text; status.style.color = color || ''; };
+
+    if (captchaOn && box) {
+      setReady(false);
+      const render = () => {
+        if (widgetId !== null || !window.turnstile) return;
+        widgetId = window.turnstile.render(box, {
+          sitekey: TURNSTILE_SITE_KEY,
+          theme: 'light',
+          callback: (t) => { token = t; setReady(true); },
+          'expired-callback': () => { token = ''; setReady(false); },
+          'error-callback': () => {
+            token = ''; setReady(false);
+            showStatus("Couldn't verify you're human. Please refresh the page, or call / WhatsApp us to book.", '#D62839');
+          }
+        });
+      };
+      if (window.turnstile) render();
+      else {
+        window.kchTurnstileReady = render;
+        if (!document.getElementById('kch-turnstile-js')) {
+          const sc = document.createElement('script');
+          sc.id = 'kch-turnstile-js';
+          sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=kchTurnstileReady';
+          sc.async = true; sc.defer = true;
+          document.head.appendChild(sc);
+        }
+      }
+    } else if (box) {
+      box.style.display = 'none';
+    }
+
+    const resetCaptcha = () => {
+      if (!captchaOn) return;
+      token = '';
+      setReady(false);
+      if (window.turnstile && widgetId !== null) window.turnstile.reset(widgetId);
+    };
+
     form.addEventListener('submit', (e) => {
       e.preventDefault();
+      const formData = new FormData(form);
+      // Honeypot: real visitors never see or fill this field
+      if ((formData.get('_gotcha') || '').toString().trim() !== '') {
+        showStatus("Thanks — we've received your request and will call you back to confirm.", '#3E8E4F');
+        form.reset();
+        return;
+      }
+      if (captchaOn) {
+        if (!token) { showStatus('Please complete the verification above, then send.', '#D62839'); return; }
+        formData.set('cf-turnstile-response', token);
+      }
       submitBtn.disabled = true;
       submitBtn.textContent = 'Sending…';
-      const formData = new FormData(form);
       fetch(form.action, { method: 'POST', body: formData, headers: { Accept: 'application/json' } })
         .then(res => { if (!res.ok) throw new Error('bad response'); return res.json().catch(() => ({})); })
         .then(() => {
-          status.textContent = "Thanks — we've received your request and will call you back to confirm.";
-          status.style.color = '#3E8E4F';
+          showStatus("Thanks — we've received your request and will call you back to confirm.", '#3E8E4F');
           form.reset();
-          submitBtn.textContent = 'Send Appointment Request';
-          submitBtn.disabled = false;
         })
         .catch(() => {
-          status.textContent = "Something went wrong. Please call or WhatsApp us directly to book.";
-          status.style.color = '#D62839';
-          submitBtn.textContent = 'Send Appointment Request';
+          showStatus('Something went wrong. Please call or WhatsApp us directly to book.', '#D62839');
+        })
+        .finally(() => {
+          submitBtn.textContent = BTN_LABEL;
           submitBtn.disabled = false;
+          resetCaptcha();
         });
     });
   }
